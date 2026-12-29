@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 import yaml
 
@@ -141,13 +141,23 @@ def load_profile(profile_path: str | Path) -> BuildProfile:
     if not isinstance(raw, dict):
         raise ProfileError(f"Invalid profile format in {profile_path}")
 
+    # `or`: a key written with no value is None in YAML and means empty.
+    packages = raw.get("packages") or []
+    exclude = raw.get("exclude") or []
+    variables = raw.get("variables") or {}
+    # A bare string would otherwise be split into a set of its characters.
+    if not isinstance(packages, list) or not isinstance(exclude, list):
+        raise ProfileError(f"'packages' and 'exclude' must be lists in {profile_path}")
+    if not isinstance(variables, dict):
+        raise ProfileError(f"'variables' must be a mapping in {profile_path}")
+
     profile = BuildProfile(
         name=raw.get("profile", raw.get("name", "")),
-        description=raw.get("description", ""),
-        packages=raw.get("packages", []),
-        exclude=raw.get("exclude", []),
-        extends=raw.get("extends", ""),
-        variables=raw.get("variables", {}),
+        description=raw.get("description") or "",
+        packages=packages,
+        exclude=exclude,
+        extends=raw.get("extends") or "",
+        variables=variables,
     )
     profile.validate()
     return profile
@@ -200,11 +210,25 @@ def resolve_profile(
 
     Returns:
         Fully resolved BuildProfile with merged packages.
+
+    Raises:
+        ProfileError: If a profile is missing or the chain is circular.
     """
+    return _resolve_profile(name, custom_dirs, ())
+
+
+def _resolve_profile(
+    name: str, custom_dirs: Optional[List[Path]], chain: Tuple[str, ...]
+) -> BuildProfile:
+    """Resolve *name*; *chain* holds the profiles that led to it."""
+    if name in chain:
+        raise ProfileError(
+            "Circular profile inheritance: " + " -> ".join(chain + (name,))
+        )
     profile = get_profile(name, custom_dirs)
 
     if profile.extends:
-        parent = resolve_profile(profile.extends, custom_dirs)
+        parent = _resolve_profile(profile.extends, custom_dirs, chain + (name,))
         effective = profile.effective_packages(parent)
         merged_vars = {**parent.variables, **profile.variables}
         return BuildProfile(

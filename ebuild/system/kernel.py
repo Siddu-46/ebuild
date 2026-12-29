@@ -23,8 +23,10 @@ class KernelBuilder:
     """Orchestrates Linux kernel builds."""
 
     def __init__(self, build_dir: Path) -> None:
-        self.build_dir = build_dir
-        self.kernel_dir = build_dir / "kernel"
+        # Absolute, because `make -C <source>` resolves a relative O= inside
+        # the source tree.
+        self.build_dir = build_dir.resolve()
+        self.kernel_dir = self.build_dir / "kernel"
         self.kernel_dir.mkdir(parents=True, exist_ok=True)
 
     def configure(
@@ -98,7 +100,7 @@ class KernelBuilder:
         cmd = [
             "make", "-C", str(source_dir),
             f"O={self.kernel_dir}",
-            f"INSTALL_MOD_PATH={install_dir}",
+            f"INSTALL_MOD_PATH={install_dir.resolve()}",
             "modules_install",
         ]
         result = subprocess.run(cmd, capture_output=True, env={**dict(os.environ), **env})
