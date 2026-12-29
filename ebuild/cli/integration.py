@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import click
 
 from ebuild.cli.logger import Logger
-from ebuild.system.rootfs import RootfsBuilder
+from ebuild.system.rootfs import RootfsBuilder, write_target_text
 from ebuild import __version__
 
 
@@ -139,7 +139,10 @@ def _cmake_build(repo_dir: Path, build_dir: Path, extra_flags: str,
 def _collect_libraries(build_dir: Path, repos: Dict[str, Path]) -> List[Path]:
     """Find all .a static libraries produced by the builds."""
     libs: List[Path] = []
-    for name in repos:
+    for repo_dir in repos.values():
+        # _cmake_build names its output after the repo directory, which may be
+        # cased differently from the repo name ("eBoot") or be a linked fork.
+        name = repo_dir.name
         repo_build = build_dir / name
         if repo_build.exists():
             libs.extend(repo_build.rglob("*.a"))
@@ -167,7 +170,8 @@ def _build_rootfs(build_dir: Path, libs: List[Path], trigger: str,
         shutil.copy2(str(lib), str(lib_dir / lib.name))
 
     # EoS release info
-    (rootfs / "etc" / "eos-release").write_text(
+    write_target_text(
+        rootfs / "etc" / "eos-release",
         f"EOS_VERSION=0.1.0\n"
         f"EOS_BUILD=ebuild-integration\n"
         f"TRIGGER_REPO={trigger}\n"
@@ -175,7 +179,8 @@ def _build_rootfs(build_dir: Path, libs: List[Path], trigger: str,
 
     # QEMU test script
     test_script = rootfs / "etc" / "init.d" / "S99_qemu_test"
-    test_script.write_text(
+    write_target_text(
+        test_script,
         "#!/bin/sh\n"
         "echo '════ EoS QEMU Sanity Test ════'\n"
         "echo \"EoS booted successfully\"\n"
@@ -361,7 +366,11 @@ def _boot_qemu(arch: str, kernel: Path, initramfs: Path,
         )
         lines = result.stdout.splitlines() + result.stderr.splitlines()
     except subprocess.TimeoutExpired as e:
-        lines = (e.stdout or "").splitlines() if isinstance(e.stdout, str) else []
+        # On POSIX the captured output is bytes here even with text=True.
+        captured = e.stdout or ""
+        if isinstance(captured, bytes):
+            captured = captured.decode(errors="replace")
+        lines = captured.splitlines()
     except FileNotFoundError:
         log.error(f"  {cfg['bin']} not found. Install QEMU.")
         return []
@@ -707,6 +716,8 @@ def register_commands(cli_group: click.Group) -> None:
             # Find best fit
             best = None
             for name, family, params, r, s, t, hw in models_db:
+                if tier and t != tier_map[tier]:
+                    continue
                 if r <= ram:
                     if not best or params > best[2]:
                         best = (name, family, params, r, s, t, hw)

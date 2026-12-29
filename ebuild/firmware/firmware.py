@@ -26,8 +26,10 @@ class FirmwareBuilder:
     SUPPORTED_RTOS = ("zephyr", "freertos", "nuttx", "generic")
 
     def __init__(self, build_dir: Path, log: Optional[Logger] = None) -> None:
-        self.build_dir = build_dir
-        self.firmware_dir = build_dir / "firmware"
+        # Absolute, because `make -C <source>` resolves a relative O= inside
+        # the source tree.
+        self.build_dir = build_dir.resolve()
+        self.firmware_dir = self.build_dir / "firmware"
         self.firmware_dir.mkdir(parents=True, exist_ok=True)
         self.log = log
 

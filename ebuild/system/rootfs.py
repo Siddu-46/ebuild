@@ -10,6 +10,7 @@ init system configuration, and user setup.
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -27,6 +28,15 @@ FHS_DIRS = [
     "lib", "lib/modules", "lib/firmware",
     "boot",
 ]
+
+
+def write_target_text(path: Path, text: str) -> None:
+    """Write a text file for the target: LF and UTF-8 whatever the host.
+
+    Path.write_text would use CRLF and the ANSI code page on Windows, and a
+    script starting '#!/bin/sh\\r' does not run on the target.
+    """
+    path.write_bytes(text.encode("utf-8"))
 
 
 class RootfsBuilder:
@@ -51,7 +61,8 @@ class RootfsBuilder:
         inittab = self.rootfs_dir / "etc" / "inittab"
 
         if init_system == "busybox":
-            inittab.write_text(
+            write_target_text(
+                inittab,
                 "::sysinit:/etc/init.d/rcS\n"
                 "::respawn:/sbin/getty -L 115200 ttyS0 vt100\n"
                 "::ctrlaltdel:/sbin/reboot\n"
@@ -62,7 +73,8 @@ class RootfsBuilder:
 
         # Create rcS init script
         rcs = self.rootfs_dir / "etc" / "init.d" / "rcS"
-        rcs.write_text(
+        write_target_text(
+            rcs,
             "#!/bin/sh\n"
             "mount -t proc proc /proc\n"
             "mount -t sysfs sysfs /sys\n"
@@ -88,6 +100,12 @@ class RootfsBuilder:
                 name = user.get("name", "user")
                 shell = user.get("shell", "/bin/sh")
                 home = user.get("home", f"/home/{name}")
+                # ':' separates passwd fields and a newline starts a record,
+                # so either one would add or rewrite accounts.
+                if not name or any(
+                    c in value for value in (name, shell, home) for c in ":\r\n"
+                ):
+                    raise RootfsError(f"Invalid passwd entry for user {name!r}")
                 passwd_lines.append(f"{name}:x:{uid}:{uid}:{name}:{home}:{shell}\n")
                 group_lines.append(f"{name}:x:{uid}:\n")
                 shadow_lines.append(f"{name}::0:0:99999:7:::\n")
@@ -97,18 +115,19 @@ class RootfsBuilder:
                 (self.rootfs_dir / safe_home).mkdir(parents=True, exist_ok=True)
                 uid += 1
 
-        (self.rootfs_dir / "etc" / "passwd").write_text("".join(passwd_lines))
-        (self.rootfs_dir / "etc" / "group").write_text("".join(group_lines))
-        (self.rootfs_dir / "etc" / "shadow").write_text("".join(shadow_lines))
+        write_target_text(self.rootfs_dir / "etc" / "passwd", "".join(passwd_lines))
+        write_target_text(self.rootfs_dir / "etc" / "group", "".join(group_lines))
+        write_target_text(self.rootfs_dir / "etc" / "shadow", "".join(shadow_lines))
 
     def configure_network(self, hostname: str = "eos") -> None:
         """Create basic network configuration."""
-        (self.rootfs_dir / "etc" / "hostname").write_text(f"{hostname}\n")
-        (self.rootfs_dir / "etc" / "hosts").write_text(
+        write_target_text(self.rootfs_dir / "etc" / "hostname", f"{hostname}\n")
+        write_target_text(
+            self.rootfs_dir / "etc" / "hosts",
             f"127.0.0.1\tlocalhost\n"
             f"127.0.1.1\t{hostname}\n"
         )
-        (self.rootfs_dir / "etc" / "resolv.conf").write_text("nameserver 8.8.8.8\n")
+        write_target_text(self.rootfs_dir / "etc" / "resolv.conf", "nameserver 8.8.8.8\n")
 
     def install_packages(self, package_dirs: List[Path]) -> None:
         """Install built packages into the rootfs."""
@@ -121,7 +140,8 @@ class RootfsBuilder:
                     rel = item.relative_to(pkg_dir)
                     dest = self.rootfs_dir / rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(item.read_bytes())
+                    # copy2, not a byte copy: programs must stay executable.
+                    shutil.copy2(str(item), str(dest))
 
     def assemble(
         self,

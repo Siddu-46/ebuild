@@ -33,7 +33,8 @@ class KiCadPin:
     name: str
     net: str = ""
     pin_type: str = ""
-    position: Tuple[float, float] = (0.0, 0.0)
+    # None when the file gives no position; (0, 0) is a real sheet location.
+    position: Optional[Tuple[float, float]] = None
 
 
 @dataclass
@@ -104,6 +105,9 @@ class KiCadParseResult:
         return result
 
 
+_ESCAPES = {"n": "\n", "r": "\r", "t": "\t"}
+
+
 class SExprParser:
     """Minimal S-expression parser for KiCad file format.
 
@@ -164,7 +168,12 @@ class SExprParser:
             if ch == '"':
                 result = self._text[start:self._pos]
                 self._pos += 1
-                return result
+                return re.sub(
+                    r"\\(.)",
+                    lambda m: _ESCAPES.get(m.group(1), m.group(1)),
+                    result,
+                    flags=re.DOTALL,
+                )
             self._pos += 1
         return self._text[start:]
 
@@ -324,10 +333,12 @@ class KiCadParser:
             # Extract pins
             for pin_node in _find_nodes(item, "pin"):
                 if len(pin_node) >= 3:
+                    # KiCad 6+ writes (pin "1" (uuid ...)): the third element
+                    # is a node, not a name, and there is no position.
                     pin = KiCadPin(
-                        number=str(pin_node[1]) if len(pin_node) > 1 else "",
-                        name=str(pin_node[2]) if len(pin_node) > 2 else "",
-                        position=_get_at(pin_node),
+                        number=str(pin_node[1]),
+                        name="" if isinstance(pin_node[2], list) else str(pin_node[2]),
+                        position=_get_at(pin_node) if _find_node(pin_node, "at") else None,
                     )
                     comp.pins.append(pin)
 
@@ -336,7 +347,7 @@ class KiCadParser:
     def _extract_wires(self, tree: List, result: KiCadParseResult) -> None:
         """Extract wire segments."""
         for item in tree:
-            if not isinstance(item, list) or item[0] != "wire":
+            if not isinstance(item, list) or not item or item[0] != "wire":
                 continue
             pts = _find_node(item, "pts")
             if pts and len(pts) >= 3:
@@ -355,7 +366,7 @@ class KiCadParser:
 
         # Find net labels (local)
         for item in tree:
-            if not isinstance(item, list):
+            if not isinstance(item, list) or not item:
                 continue
             if item[0] in ("label", "global_label", "hierarchical_label"):
                 if len(item) >= 2:
@@ -366,7 +377,7 @@ class KiCadParser:
         # Match labels to nearby component pins by position proximity
         label_positions: List[Tuple[str, Tuple[float, float]]] = []
         for item in tree:
-            if not isinstance(item, list):
+            if not isinstance(item, list) or not item:
                 continue
             if item[0] in ("label", "global_label", "hierarchical_label"):
                 name = str(item[1]) if len(item) >= 2 else ""
@@ -377,6 +388,8 @@ class KiCadParser:
         # For each component pin, check if any label is at the same position
         for comp in result.components:
             for pin in comp.pins:
+                if pin.position is None:
+                    continue
                 for label_name, label_pos in label_positions:
                     dx = abs(pin.position[0] - label_pos[0])
                     dy = abs(pin.position[1] - label_pos[1])

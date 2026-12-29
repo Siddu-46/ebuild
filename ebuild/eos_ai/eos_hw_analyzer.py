@@ -498,7 +498,9 @@ class EosHardwareAnalyzer:
         if result.errors:
             # Fallback to text-based extraction on parse errors
             content = path.read_text(encoding="utf-8", errors="replace")
-            return self.interpret_text(content)
+            profile = self.interpret_text(content)
+            profile.source_files.append(filepath)
+            return profile
 
         # Extract MCU from parsed components
         mcu_comp = result.find_mcu()
@@ -578,12 +580,18 @@ class EosHardwareAnalyzer:
 
         if result.errors:
             content = path.read_text(encoding="utf-8", errors="replace")
-            return self.interpret_text(content)
+            profile = self.interpret_text(content)
+            profile.source_files.append(filepath)
+            return profile
 
         # Extract MCU
         mcu_comp = result.find_mcu()
         if mcu_comp:
-            text_profile = self.interpret_text(mcu_comp.value)
+            text_profile = self.interpret_text(
+                # The same fields is_mcu matched on: Eagle parts often carry
+                # the part number in the deviceset and a free-form value.
+                f"{mcu_comp.value} {mcu_comp.deviceset} {mcu_comp.device}"
+            )
             profile.mcu = text_profile.mcu
             profile.mcu_family = text_profile.mcu_family
             profile.arch = text_profile.arch
@@ -616,7 +624,7 @@ class EosHardwareAnalyzer:
                     ))
                     seen_types.add(ptype)
 
-        # Extract peripherals from net names (SDA, SCL, MOSI, etc.)
+        # Extract peripherals from net names that contain a keyword
         for net in result.nets:
             net_lower = net.name.lower()
             for keyword, ptype in self.PERIPHERAL_KEYWORDS.items():
@@ -625,6 +633,23 @@ class EosHardwareAnalyzer:
                         name=net.name, peripheral_type=ptype
                     ))
                     seen_types.add(ptype)
+
+        # Signal names (SDA, MOSI, ...) name a bus without containing its
+        # keyword; use the same patterns as the KiCad path.
+        from ebuild.eos_ai.kicad_parser import KiCadNet, KiCadParseResult
+        connections = self.kicad_parser.infer_peripheral_connections(
+            KiCadParseResult(nets=[
+                KiCadNet(net.name, [(p.part, p.pin) for p in net.pins])
+                for net in result.nets
+            ])
+        )
+        for bus_name in connections:
+            ptype = bus_name.split("_")[0].lower()
+            if ptype not in seen_types:
+                profile.peripherals.append(PeripheralInfo(
+                    name=ptype.upper(), peripheral_type=ptype, bus=ptype
+                ))
+                seen_types.add(ptype)
 
         profile.confidence = 0.80
         return profile

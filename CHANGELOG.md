@@ -22,6 +22,24 @@
   `cjson` (v1.7.18), `nanopb` (v0.4.9.1), `lvgl` (v9.2.2), `tinyusb` (v0.18.0), and `unity` (v2.6.1).
 
 ### Fixed
+- **System images, packages and boot logs no longer report false success.**
+  `ebuild system --format ext4` ignored a failing `mkfs.ext4`; it now fails and
+  removes the partial file. `raw` and `qcow2` images, which are created blank,
+  now say so, and a non-positive `--size` is rejected. `ebuild firmware --rtos
+  nuttx` and the kernel builder hand `make -C` an absolute output path, so the
+  reported artifact path is the real one. `ebuild integration` collects
+  libraries from repositories whose directory name differs from the repo name
+  (`eBoot`, linked forks), and `ebuild qemu` keeps the boot log on a timeout.
+- **Root filesystem contents.** Installed packages keep their executable bits,
+  target scripts are written with LF and UTF-8 on Windows hosts, and user
+  fields that would inject `/etc/passwd` records are rejected.
+- **Build profiles.** Circular `extends` and wrongly typed keys raise
+  `ProfileError`; keys left empty mean empty.
+- **Schematic parsing.** KiCad 6+ pins no longer get a bogus name or attach to
+  labels near the sheet origin, string escapes are decoded, and empty nodes no
+  longer crash the parser. Eagle MCUs named only by their deviceset, and buses
+  named only by signal (`SDA`, `MOSI`), are recognized.
+- **`ebuild models --tier X --ram N`** recommends a model from tier X.
 - **Package archive downloads can no longer hang or poison the cache.**
   `PackageFetcher` downloaded with `urlretrieve()`, which has no timeout: one
   unresponsive mirror left `ebuild build` hanging until the user killed it.

@@ -73,6 +73,9 @@ class ImageBuilder:
                 f"Supported: {', '.join(self.SUPPORTED_FORMATS)}"
             )
 
+        if image_format in ("raw", "qcow2", "ext4") and image_size_mb <= 0:
+            raise ImageError(f"Image size must be positive, got {image_size_mb} MB")
+
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         if image_format == "tar":
@@ -127,6 +130,15 @@ class ImageBuilder:
                     f.seek(size_mb * 1024 * 1024 - 1)
                     f.write(b"\0")
 
+    def _warn_blank(self, image_format: str) -> None:
+        """Say that the rootfs is not in the image; only its size is right."""
+        if self.log:
+            self.log.warning(
+                f"The {image_format} image is blank: the rootfs and kernel are not "
+                "written into it. Use 'tar', 'ext4' or 'squashfs' for an image "
+                "with contents."
+            )
+
     def _create_raw(
         self,
         rootfs_dir: Path,
@@ -139,6 +151,7 @@ class ImageBuilder:
             self.log.step(f"Creating raw image: {output} ({size_mb}MB)")
 
         self._create_empty_image(output, size_mb)
+        self._warn_blank("raw")
         return output
 
     def _create_qcow2(
@@ -165,6 +178,7 @@ class ImageBuilder:
         if result.returncode != 0:
             raise ImageError(f"qemu-img failed: {result.stderr.decode()}")
 
+        self._warn_blank("qcow2")
         return output
 
     def _create_ext4(self, rootfs_dir: Path, size_mb: int, label: str) -> Path:
@@ -178,18 +192,24 @@ class ImageBuilder:
                 "Use WSL or a Linux VM, or choose 'tar' or 'raw' format instead."
             )
 
-        self._create_empty_image(output, size_mb)
-
-        if _has_command("mkfs.ext4"):
-            subprocess.run(
-                ["mkfs.ext4", "-L", label, "-d", str(rootfs_dir), str(output)],
-                capture_output=True,
-            )
-        else:
+        if not _has_command("mkfs.ext4"):
             raise ImageError(
                 "mkfs.ext4 not found. Install e2fsprogs:\n"
                 "  Linux: sudo apt install e2fsprogs\n"
                 "  macOS: brew install e2fsprogs"
+            )
+
+        self._create_empty_image(output, size_mb)
+        result = subprocess.run(
+            ["mkfs.ext4", "-L", label, "-d", str(rootfs_dir), str(output)],
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            # The file exists at full size already; left behind it would look
+            # like a finished image.
+            output.unlink()
+            raise ImageError(
+                f"mkfs.ext4 failed: {result.stderr.decode(errors='replace')}"
             )
 
         return output
